@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="57.880mm" height="57.880mm" viewBox="-28.9400 -28.9400 57.8800 57.8800">
+  <g class="visible-outline" stroke="#000" stroke-width="0.50" fill="none" stroke-linecap="round">
+    <line x1="25.4000" y1="-25.4000" x2="25.4000" y2="25.4000"/>
+    <line x1="25.4000" y1="25.4000" x2="-25.4000" y2="25.4000"/>
+    <line x1="-25.4000" y1="25.4000" x2="-25.4000" y2="-25.4000"/>
+    <line x1="-25.4000" y1="-25.4000" x2="25.4000" y2="-25.4000"/>
+  </g>
+  <g class="hidden" stroke="#000" stroke-width="0.25" stroke-dasharray="2,1.5" fill="none" stroke-linecap="round">
+  </g>
+</svg>

@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>a3drlib - Tier 2/3 GPU HLR demo</title>
+<style>
+  :root { --bg:#f4f3ef; --ink:#1a1a1a; --panel:#ffffffcc; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg:#15161a; --ink:#e8e8e8; --panel:#2a2b30cc; }
+  }
+  :root[data-theme="dark"] { --bg:#15161a; --ink:#e8e8e8; --panel:#2a2b30cc; }
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);
+    font:13px/1.4 -apple-system,system-ui,sans-serif;overflow:hidden;
+    padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);}
+  canvas{display:block;width:100%;height:100%;touch-action:none;}
+  #hud{position:fixed;top:calc(8px + env(safe-area-inset-top,0px));left:8px;
+    background:var(--panel);padding:8px 10px;border-radius:8px;backdrop-filter:blur(6px);}
+  label{display:block;margin:4px 0;}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="hud">
+  <div>zoom: <span id="zoomVal">1.0</span>x &nbsp; drag to orbit, wheel to zoom</div>
+  <label><input type="checkbox" id="shadeToggle" checked> flat shading (vs paper-white)</label>
+  <label><input type="checkbox" id="hiddenToggle" checked> show hidden edges (dashed)</label>
+</div>
+<script>
+const canvas = document.getElementById('gl');
+const gl = canvas.getContext('webgl2', { antialias: true });
+if (!gl) { document.body.innerHTML = '<p style="padding:20px">WebGL2 unavailable.</p>'; throw new Error('no webgl2'); }
+
+/* ---------- tiny mat4 (no deps: published pages can't import one) ---------- */
+const mat4 = {
+  identity: () => new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]),
+  mul: (a,b) => { const o=new Float32Array(16);
+    for (let r=0;r<4;r++) for (let c=0;c<4;c++){ let s=0;
+      for (let k=0;k<4;k++) s+=a[k*4+r]*b[c*4+k]; o[c*4+r]=s; } return o; },
+  perspective: (fovy, aspect, n, f) => { const t=1/Math.tan(fovy/2); const o=new Float32Array(16);
+    o[0]=t/aspect; o[5]=t; o[10]=(f+n)/(n-f); o[11]=-1; o[14]=(2*f*n)/(n-f); return o; },
+  translate: (x,y,z) => { const o=mat4.identity(); o[12]=x;o[13]=y;o[14]=z; return o; },
+  rotY: a => { const c=Math.cos(a),s=Math.sin(a); const o=mat4.identity();
+    o[0]=c;o[2]=-s;o[8]=s;o[10]=c; return o; },
+  rotX: a => { const c=Math.cos(a),s=Math.sin(a); const o=mat4.identity();
+    o[5]=c;o[6]=s;o[9]=-s;o[10]=c; return o; },
+};
+
+/* ---------- cube mesh: same 8 verts / 12 tris as every earlier tier;
+   12 crease edges (the 6 face-diagonals were never creases -- Phase 1) ---------- */
+const V = [
+  [-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],
+  [-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1],
+];
+const FACES = [ [0,1,2,3],[5,4,7,6],[4,0,3,7],[1,5,6,2],[4,5,1,0],[3,2,6,7] ];
+const FACE_NORMAL = [ [0,0,-1],[0,0,1],[-1,0,0],[1,0,0],[0,-1,0],[0,1,0] ];
+const EDGES = [ [0,1],[1,2],[2,3],[3,0], [4,5],[5,6],[6,7],[7,4], [0,4],[1,5],[2,6],[3,7] ];
+
+const triVerts = [], triColors = [];
+for (let f=0; f<6; f++) {
+  const n = FACE_NORMAL[f];
+  const light = [0,0,1];
+  const d = Math.max(0.15, n[0]*light[0]+n[1]*light[1]+n[2]*light[2]);
+  const col = [d,d,d];
+  const [a,b,c,dd] = FACES[f];
+  for (const idx of [a,b,c, a,c,dd]) { triVerts.push(...V[idx]); triColors.push(...col); }
+}
+
+/* ---------- Pass 1: solid depth-biased fill ---------- */
+const solidVS = `#version 300 es
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aColor;
+uniform mat4 uMVP; out vec3 vColor;
+void main(){ gl_Position = uMVP * vec4(aPos,1.0); vColor = aColor; }`;
+const solidFS = `#version 300 es
+precision mediump float; in vec3 vColor; out vec4 outColor;
+uniform bool uShaded;
+void main(){ outColor = uShaded ? vec4(vColor,1.0) : vec4(1.0); }`;
+
+/* ---------- Pass 2/3: instanced screen-space edge quads with SDF stroke ---------- */
+const edgeVS = `#version 300 es
+layout(location=0) in vec2 aCorner;   /* x: -1/1 perpendicular side, y: 0/1 endpoint */
+layout(location=1) in vec3 aStart;    /* per-instance */
+layout(location=2) in vec3 aEnd;
+uniform mat4 uMVP; uniform vec2 uViewport; uniform float uStrokePx;
+out float vPerp; out float vDist; out float vHalfW;
+void main(){
+  vec4 ca = uMVP*vec4(aStart,1.0), cb = uMVP*vec4(aEnd,1.0);
+  vec2 sa = (ca.xy/ca.w*0.5+0.5)*uViewport;
+  vec2 sb = (cb.xy/cb.w*0.5+0.5)*uViewport;
+  vec2 dir = normalize(sb-sa+1e-6);
+  vec2 perp = vec2(-dir.y, dir.x);
+  float halfW = uStrokePx*0.5 + 1.0;
+  vec2 base = mix(sa, sb, aCorner.y);
+  vec2 screenPos = base + perp*halfW*aCorner.x;
+  float wInterp = mix(ca.w, cb.w, aCorner.y);
+  vec2 ndc = (screenPos/uViewport)*2.0 - 1.0;
+  float zInterp = mix(ca.z/ca.w, cb.z/cb.w, aCorner.y);
+  gl_Position = vec4(ndc*wInterp, zInterp*wInterp, wInterp);
+  vPerp = halfW*aCorner.x; vHalfW = uStrokePx*0.5;
+  vDist = aCorner.y*length(sb-sa);
+}`;
+const edgeFS = `#version 300 es
+precision mediump float;
+in float vPerp; in float vDist; in float vHalfW;
+uniform bool uIsHidden; uniform float uDashLen; uniform float uGapLen;
+out vec4 outColor;
+void main(){
+  if (uIsHidden) { float cyc = mod(vDist, uDashLen+uGapLen); if (cyc > uDashLen) discard; }
+  float alpha = 1.0 - smoothstep(vHalfW-0.5, vHalfW+0.5, abs(vPerp));
+  if (alpha <= 0.0) discard;
+  outColor = vec4(0.05,0.05,0.05, alpha);
+}`;
+
+function compile(vsSrc, fsSrc) {
+  const vs = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(vs, vsSrc); gl.compileShader(vs);
+  if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(vs));
+  const fs = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(fs, fsSrc); gl.compileShader(fs);
+  if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(fs));
+  const p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+const solidProg = compile(solidVS, solidFS);
+const edgeProg = compile(edgeVS, edgeFS);
+
+/* solid VBO */
+const solidVBO = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, solidVBO);
+{
+  const interleaved = [];
+  for (let i=0;i<triVerts.length/3;i++) interleaved.push(triVerts[i*3],triVerts[i*3+1],triVerts[i*3+2], triColors[i*3],triColors[i*3+1],triColors[i*3+2]);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(interleaved), gl.STATIC_DRAW);
+}
+const solidVAO = gl.createVertexArray();
+gl.bindVertexArray(solidVAO);
+gl.bindBuffer(gl.ARRAY_BUFFER, solidVBO);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+const solidVertCount = triVerts.length/3;
+
+/* edge instance buffers: a static unit quad (2 tris) + per-instance endpoints */
+const quadVBO = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, quadVBO);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,0, 1,0, -1,1, -1,1, 1,0, 1,1]), gl.STATIC_DRAW);
+
+const edgeInstData = [];
+for (const [a,b] of EDGES) edgeInstData.push(...V[a], ...V[b]);
+const edgeInstVBO = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, edgeInstVBO);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(edgeInstData), gl.STATIC_DRAW);
+
+const edgeVAO = gl.createVertexArray();
+gl.bindVertexArray(edgeVAO);
+gl.bindBuffer(gl.ARRAY_BUFFER, quadVBO);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.bindBuffer(gl.ARRAY_BUFFER, edgeInstVBO);
+gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribDivisor(1,1);
+gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 24, 12); gl.vertexAttribDivisor(2,1);
+gl.bindVertexArray(null);
+
+/* ---------- camera / state ---------- */
+let yaw=0.6, pitch=0.4, dist=5, dragging=false, lastX=0, lastY=0;
+const zoomVal = document.getElementById('zoomVal');
+const shadeToggle = document.getElementById('shadeToggle');
+const hiddenToggle = document.getElementById('hiddenToggle');
+
+canvas.addEventListener('pointerdown', e=>{dragging=true; lastX=e.clientX; lastY=e.clientY; canvas.setPointerCapture(e.pointerId);});
+canvas.addEventListener('pointerup', ()=>dragging=false);
+canvas.addEventListener('pointermove', e=>{
+  if(!dragging) return;
+  yaw += (e.clientX-lastX)*0.01; pitch += (e.clientY-lastY)*0.01;
+  pitch = Math.max(-1.5, Math.min(1.5, pitch));
+  lastX=e.clientX; lastY=e.clientY;
+});
+canvas.addEventListener('wheel', e=>{
+  e.preventDefault();
+  dist *= Math.exp(e.deltaY*0.001);
+  dist = Math.max(0.06, Math.min(600, dist)); /* covers the 1:100 .. 100:1 zoom gate */
+  zoomVal.textContent = (5/dist).toFixed(2);
+}, {passive:false});
+
+function resize(){
+  const w = canvas.clientWidth*devicePixelRatio, h = canvas.clientHeight*devicePixelRatio;
+  if (canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+}
+
+function frame(){
+  resize();
+  gl.viewport(0,0,canvas.width,canvas.height);
+  gl.clearColor(1,1,1,1);
+  gl.enable(gl.DEPTH_TEST);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+
+  const proj = mat4.perspective(0.9, canvas.width/canvas.height, 0.01, 1000);
+  const view = mat4.mul(mat4.translate(0,0,-dist), mat4.mul(mat4.rotX(pitch), mat4.rotY(yaw)));
+  const mvp = mat4.mul(proj, view);
+
+  /* --- Pass 1: solid depth-biased fill --- */
+  gl.useProgram(solidProg);
+  gl.bindVertexArray(solidVAO);
+  gl.uniformMatrix4fv(gl.getUniformLocation(solidProg,'uMVP'), false, mvp);
+  gl.uniform1i(gl.getUniformLocation(solidProg,'uShaded'), shadeToggle.checked ? 1 : 0);
+  gl.depthFunc(gl.LEQUAL); gl.depthMask(true);
+  gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.0, 1.0);
+  gl.drawArrays(gl.TRIANGLES, 0, solidVertCount);
+  gl.disable(gl.POLYGON_OFFSET_FILL);
+
+  /* --- Pass 2: hidden edges, GREATER test, dashed, no depth write --- */
+  gl.useProgram(edgeProg);
+  gl.bindVertexArray(edgeVAO);
+  const uMVP2 = gl.getUniformLocation(edgeProg,'uMVP');
+  gl.uniformMatrix4fv(uMVP2, false, mvp);
+  gl.uniform2f(gl.getUniformLocation(edgeProg,'uViewport'), canvas.width, canvas.height);
+  gl.uniform1f(gl.getUniformLocation(edgeProg,'uStrokePx'), 2.0*devicePixelRatio);
+  gl.uniform1f(gl.getUniformLocation(edgeProg,'uDashLen'), 6.0*devicePixelRatio);
+  gl.uniform1f(gl.getUniformLocation(edgeProg,'uGapLen'), 6.0*devicePixelRatio);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.depthMask(false);
+  if (hiddenToggle.checked) {
+    gl.depthFunc(gl.GREATER);
+    gl.uniform1i(gl.getUniformLocation(edgeProg,'uIsHidden'), 1);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, EDGES.length);
+  }
+
+  /* --- Pass 3: visible edges, LEQUAL test, solid --- */
+  gl.depthFunc(gl.LEQUAL);
+  gl.uniform1i(gl.getUniformLocation(edgeProg,'uIsHidden'), 0);
+  gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, EDGES.length);
+
+  gl.depthMask(true);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

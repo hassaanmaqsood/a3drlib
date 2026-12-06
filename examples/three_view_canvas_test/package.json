@@ -1,0 +1,12 @@
+{
+  "name": "a3drlib-three-view-test",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Headless PNG rendering for a3drlib's three-view HLR canvas test",
+  "dependencies": {
+    "canvas": "^2.11.2"
+  },
+  "scripts": {
+    "render": "node tools/render_pngs.js"
+  }
+}

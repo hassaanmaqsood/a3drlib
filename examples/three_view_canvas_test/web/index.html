@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>a3drlib — three-view HLR canvas test</title>
+<style>
+  body { font: 14px/1.4 -apple-system, system-ui, sans-serif; background:#f4f3ef; color:#1a1a1a; margin:20px; }
+  .view { display:inline-block; margin:10px; text-align:center; background:#fff; padding:10px;
+          border:1px solid #ddd; border-radius:8px; }
+  canvas { border:1px solid #ccc; background:#fff; }
+  .stats { font-size:12px; color:#555; margin-top:6px; }
+  button { margin-top:6px; }
+  h1 { font-size:18px; }
+</style>
+</head>
+<body>
+<h1>a3drlib analytical HLR — FRONT / TOP / RIGHT (third-angle principal views)</h1>
+<p>Each canvas is drawn by <code>web/js/draw.js</code>'s <code>renderView()</code> — the same function
+used by <code>tools/render_pngs.js</code> to produce the PNGs in <code>renders/png/</code>. Segment data
+comes straight from <code>eng_hlr_compute()</code> (<code>data/views_data.js</code>), not reimplemented here.</p>
+<div id="views"></div>
+
+<script src="../data/views_data.js"></script>
+<script src="js/draw.js"></script>
+<script>
+  const container = document.getElementById('views');
+  const W = 320, H = 320;
+  for (const name of ['front', 'top', 'right']) {
+    const div = document.createElement('div');
+    div.className = 'view';
+    const title = document.createElement('div');
+    title.innerHTML = '<b>' + name.toUpperCase() + '</b>';
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const stats = document.createElement('div');
+    stats.className = 'stats';
+    const btn = document.createElement('button');
+    btn.textContent = 'Download PNG';
+    btn.onclick = () => {
+      const a = document.createElement('a');
+      a.href = canvas.toDataURL('image/png');
+      a.download = name + '.png';
+      a.click();
+    };
+    div.appendChild(title); div.appendChild(canvas); div.appendChild(stats); div.appendChild(document.createElement('br')); div.appendChild(btn);
+    container.appendChild(div);
+
+    const ctx = canvas.getContext('2d');
+    const result = renderView(ctx, VIEWS_DATA[name], W, H);
+    stats.textContent = `visible=${result.visibleCount} hidden=${result.hiddenCount} total=${result.total}`;
+  }
+</script>
+</body>
+</html>

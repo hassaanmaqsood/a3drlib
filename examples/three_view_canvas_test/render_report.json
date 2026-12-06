@@ -1,0 +1,23 @@
+{
+  "front": {
+    "visibleCount": 4,
+    "hiddenCount": 0,
+    "total": 4,
+    "pngBytes": 3130,
+    "pngPath": "renders/png/front.png"
+  },
+  "top": {
+    "visibleCount": 4,
+    "hiddenCount": 0,
+    "total": 4,
+    "pngBytes": 3130,
+    "pngPath": "renders/png/top.png"
+  },
+  "right": {
+    "visibleCount": 4,
+    "hiddenCount": 0,
+    "total": 4,
+    "pngBytes": 3130,
+    "pngPath": "renders/png/right.png"
+  }
+}
